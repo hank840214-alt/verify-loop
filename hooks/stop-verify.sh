@@ -155,8 +155,10 @@ verify_root() {
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "${KEY//[^A-Za-z0-9._\/-]/_}" "$d" "${SESSION:0:8}" \
       "$1" "$2" "$3" "$LOAD" "${RFP:0:12}" >> "$STATE_DIR/ledger.tsv" ) 2>/dev/null
   }
-  # Fingerprints. PFP (pass cache): HEAD, verify command, limit, and type, mode and content of
-  # every changed code or test file. RFP (red cache, blocks): PFP plus all other changed files.
+  # Fingerprints. PFP (pass cache): verify command, limit, type, mode and content of every changed
+  # code or test file, and mode and content of all other files in HEAD. The commit id is not part of
+  # it: committing files that already passed does not run the checks again.
+  # RFP (red cache, blocks): PFP plus all other changed files.
   fp_part() {  # files... -> kind+mode of each path, then content hashes (deleted paths hash as "deleted")
     local f k H=() HL=$((DEADLINE - SECONDS - 60)); (( HL < 1 )) && HL=1
     for f in "$@"; do
@@ -169,10 +171,18 @@ verify_root() {
     if (( ${#H[@]} )); then printf '%s\0' "${H[@]}" | run_limited "$HL" xargs -0 "$HASH" -- 2>/dev/null || echo "hash-incomplete $RANDOM$RANDOM"; fi
     return 0
   }
+  head_rest() {  # files... -> mode, content id and path of every file in HEAD except these
+    printf '%s\0' "$@" | perl -0 -e '
+      while (<STDIN>) { chomp; $skip{$_} = 1 }
+      open(my $tree, "-|", qw(git ls-tree -r -z --full-tree HEAD)) or exit 1;
+      while (<$tree>) { chomp; my (undef, $path) = split /\t/, $_, 2; print "$_\0" unless $skip{$path} }
+      close($tree) or exit 1;
+    ' 2>/dev/null || echo "tree-incomplete $RANDOM$RANDOM"
+  }
   fingerprint() {  # sets PFP and RFP from CODE, TESTF, OTHER; returns 1 when the time budget is spent
     (( DEADLINE - SECONDS - 60 >= 1 )) || return 1
     # A pass cached by a shell without pipefail cannot certify this run.
-    PFP="$( { git rev-parse HEAD 2>/dev/null; printf 'bash -o pipefail\n%s\n%s\n' "$VERIFY" "$LIMIT"; fp_part ${CODE[@]+"${CODE[@]}"} ${TESTF[@]+"${TESTF[@]}"}; } | hsum | cut -c1-40)"
+    PFP="$( { printf 'bash -o pipefail\n%s\n%s\n' "$VERIFY" "$LIMIT"; head_rest ${CODE[@]+"${CODE[@]}"} ${TESTF[@]+"${TESTF[@]}"}; fp_part ${CODE[@]+"${CODE[@]}"} ${TESTF[@]+"${TESTF[@]}"}; } | hsum | cut -c1-40)"
     (( DEADLINE - SECONDS - 60 >= 1 )) || return 1
     RFP="$( { printf '%s\n' "$PFP"; fp_part ${OTHER[@]+"${OTHER[@]}"}; } | hsum | cut -c1-40)"
   }
