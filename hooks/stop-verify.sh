@@ -171,9 +171,11 @@ verify_root() {
     if (( ${#H[@]} )); then printf '%s\0' "${H[@]}" | run_limited "$HL" xargs -0 "$HASH" -- 2>/dev/null || echo "hash-incomplete $RANDOM$RANDOM"; fi
     return 0
   }
+  # Only a regular file on disk is left out: fp_part reads its content. A submodule, a symlink or a file
+  # that is not checked out keeps its HEAD entry, because the disk does not show all of what was committed.
   head_rest() {  # files... -> mode, content id and path of every file in HEAD except these
     printf '%s\0' "$@" | perl -0 -e '
-      while (<STDIN>) { chomp; $skip{$_} = 1 }
+      while (<STDIN>) { chomp; $skip{$_} = 1 if -f $_ && !-l $_ }
       open(my $tree, "-|", qw(git ls-tree -r -z --full-tree HEAD)) or exit 1;
       while (<$tree>) { chomp; my (undef, $path) = split /\t/, $_, 2; print "$_\0" unless $skip{$path} }
       close($tree) or exit 1;
