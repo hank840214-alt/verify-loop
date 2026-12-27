@@ -293,6 +293,32 @@ dconf "echo x >> $RAN; exit 1"; git -C "$DP" checkout -q src/a.ts; echo "m2" >> 
 dhook md ',"stop_hook_active":true'; chmod +x "$DP/src/a.ts"; expect_rc 2 "fingerprint: a mode change is a new state" dhook md ',"stop_hook_active":true'
 [[ "$(druns)" == 2 ]] && ok "fingerprint: mode change re-ran" || bad "fingerprint: mode ran $(druns)"
 chmod -x "$DP/src/a.ts"; git -C "$DP" checkout -q src/a.ts
+# pass cache: the key is the content, not the commit id
+CP="$T/cp"; mkdir -p "$CP/src"; git -C "$CP" init -q; git -C "$CP" remote add origin https://example.com/acme/capp.git
+ccommit() { git -C "$CP" add -A; git -C "$CP" -c user.email=t@t -c user.name=t commit -qm "$1"; }
+echo a > "$CP/src/a.ts"; echo '{}' > "$CP/tsconfig.json"; ccommit init; git -C "$CP" update-ref refs/remotes/origin/main HEAD
+printf '{"acme/capp":{"roots":["%s"],"code_re":"^src/","verify":"echo x >> %s","limit":60}}' "$(cd "$CP" && pwd -P)" "$RAN" > "$HOME/.claude/stop-verify.projects.json"; rm -rf "$HOME/.claude/state" "$RAN"
+chook() { printf '{"cwd":"%s","session_id":"c"}' "$CP" | env PATH="${CPATH:-$PATH}" bash "$H" >"$T/out" 2>&1; }
+cruns() { chook; local rc=$?; [[ $rc == 0 && ! -s "$T/out" && "$(druns)" == "$1" ]] && ok "pass cache: $2" || bad "pass cache: $2 (rc=$rc, ran $(druns), want $1)"; }
+echo b >> "$CP/src/a.ts"; echo n > "$CP/src/new.ts"; cruns 1 "changed code runs the checks"
+ccommit code; cruns 1 "committing the files that passed does not run them again"
+git -C "$CP" -c user.email=t@t -c user.name=t commit -q --amend -m reworded; cruns 1 "a new commit id with the same content does not run them again"
+echo c >> "$CP/src/a.ts"; ccommit more; cruns 2 "new committed code runs the checks"
+echo '{"a":1}' > "$CP/tsconfig.json"; ccommit cfg; cruns 3 "a committed file outside code_re runs the checks"
+chmod +x "$CP/src/a.ts"; ccommit mode; cruns 4 "a committed mode change runs the checks"
+git -C "$CP" rm -q src/new.ts; ccommit gone; cruns 5 "a committed deletion runs the checks"
+chmod +x "$CP/tsconfig.json"; ccommit cfgmode; cruns 6 "a committed mode change outside code_re runs the checks"
+git -C "$CP" rm -q tsconfig.json; ccommit cfggone; cruns 7 "a committed deletion outside code_re runs the checks"
+printf 'same\n' | tee "$CP/t1" "$CP/"$'t1\n' >/dev/null; ln -s ../t1 "$CP/src/ln"; ccommit ln; cruns 8 "a committed symlink runs the checks"
+ln -sfn $'../t1\n' "$CP/src/ln"; ccommit ln2; cruns 9 "a committed symlink that differs only in a final newline runs the checks"
+git init -q "$T/sub"; git -C "$T/sub" -c user.email=t@t -c user.name=t commit -q --allow-empty -m s1; S1="$(git -C "$T/sub" rev-parse HEAD)"; git -C "$T/sub" -c user.email=t@t -c user.name=t commit -q --allow-empty -m s2; S2="$(git -C "$T/sub" rev-parse HEAD)"
+git clone -q "$T/sub" "$CP/src/lib"
+csub() { git -C "$CP/src/lib" checkout -q "$1"; git -C "$CP" update-index --add --cacheinfo "160000,$1,src/lib"; git -C "$CP" -c user.email=t@t -c user.name=t commit -qm sub; }
+csub "$S1"; cruns 10 "a committed submodule runs the checks"; csub "$S2"; cruns 11 "a committed submodule update runs the checks"
+echo h1 > "$CP/src/hid.ts"; git -C "$CP" add src/hid.ts; git -C "$CP" -c user.email=t@t -c user.name=t commit -qm h1; git -C "$CP" update-index --skip-worktree src/hid.ts; /bin/rm "$CP/src/hid.ts"; cruns 12 "a committed file that is not checked out runs the checks"
+B2="$(echo h2 | git -C "$CP" hash-object -w --stdin)"; git -C "$CP" update-index --cacheinfo "100644,$B2,src/hid.ts"; git -C "$CP" update-index --skip-worktree src/hid.ts; git -C "$CP" -c user.email=t@t -c user.name=t commit -qm h2; cruns 13 "a new version of a file that is not checked out runs the checks"
+mkdir -p "$T/nolstree"; printf '#!/usr/bin/env bash\n[[ "$1" == ls-tree ]] && exit 1\nexec "%s" "$@"\n' "$(command -v git)" > "$T/nolstree/git"; chmod +x "$T/nolstree/git"
+CPATH="$T/nolstree:$PATH" cruns 14 "an unreadable tree is never treated as passed"; CPATH="$T/nolstree:$PATH" cruns 15 "an unreadable tree does not match an earlier unreadable tree"
 # going back to an earlier blocked state is not blocked again
 dconf "echo x >> $RAN; exit 1"
 echo A >> "$DP/src/a.ts"; expect_rc 2 "set: state A blocks" dhook ab ',"stop_hook_active":true'
